@@ -1,0 +1,4 @@
+- insert:
+    - id: agent-html-collab
+      name: agent-html-collab
+      config: {}

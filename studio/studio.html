@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page Workbench</title>
+<!-- ============================================================
+     Page Workbench 内核 studio(agent 无关,纯 Web)
+     - 方案 HTML 装进 iframe(同源注入桥接脚本)
+     - 配置驱动:window.PROTO_CONFIG(serve.mjs 注入)或 ?config= 指定
+     - 无配置时使用内置默认值,行为零破坏
+     ============================================================ -->
+<!-- PROTOBRIDGE_CONFIG -->
+<link rel="stylesheet" href="/tool-res/studio.css">
+</head>
+<body>
+
+<div id="bar">
+  <button class="brand" id="proj-entry" title="Page Workbench · 页面信息" aria-label="Page Workbench · 页面信息">
+    <span class="logo">W</span>
+  </button>
+  <select id="page-sel" title="切换页面（← →）" aria-label="切换页面"></select>
+  <button id="page-search" title="搜索页面" aria-label="搜索页面" aria-haspopup="dialog" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
+  <button id="edit-pick" aria-pressed="false" title="选中元素：点击框内改字，拖动右上角手柄移动">编辑</button>
+  <span class="spacer"></span>
+  <div class="zoom" title="缩放（Ctrl+滚轮）">
+    <button id="zoom-out" title="缩小" aria-label="缩小">−</button>
+    <select id="zoom-sel" aria-label="缩放"><option value="fit">适应宽度</option><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option></select>
+    <button id="zoom-in" title="放大" aria-label="放大">＋</button>
+  </div>
+  <span class="sep"></span>
+  <div class="actions">
+    <button class="count" id="count" aria-expanded="false" title="查看页面反馈" aria-haspopup="dialog"></button>
+    <button id="undo" title="撤销最近一处改动（Ctrl+Z）" aria-label="撤销最近一处改动" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 4 3 9l5 5M3 9h10a7 7 0 0 1 0 14" transform="translate(0 -2)"/></svg></button>
+    <button class="send" id="send">发送</button>
+    <button id="more" title="更多操作" aria-label="更多操作" aria-haspopup="dialog">⋯</button>
+  </div>
+</div>
+
+<div id="stage">
+  <section id="empty-project" hidden>
+    <h1>项目中没有 HTML 文件</h1>
+    <p>将 HTML 文件放入当前项目目录，然后重新打开工作台。</p>
+    <p id="empty-project-path"></p>
+  </section>
+  <div id="fit"><iframe id="proto" title="方案预览"></iframe></div>
+</div>
+
+<div id="mmap">
+  <div class="mh"><span>导航 · 小地图</span><button id="mmap-fold" title="折叠/展开">▾</button></div>
+  <div class="mbody" id="mmap-body"><div class="thumb" id="mmap-thumb"></div><div class="vp" id="mmap-vp"></div></div>
+</div>
+
+<div id="toast" role="status"></div>
+<section id="move-panel" role="dialog" aria-label="编辑元素" hidden>
+  <div class="ph"><span>编辑元素</span><button class="x" id="move-close" title="取消编辑" aria-label="取消编辑">✕</button></div>
+  <div class="elinfo" id="move-target"></div>
+  <div class="sum">点击元素框内修改文字，拖动右上角手柄移动。完成保留全部改动，Esc 取消。</div>
+  <form id="move-form">
+    <div class="row2"><div><label for="move-x">水平偏移 X（px）</label><input id="move-x" type="number" step="any" required value="0"></div><div><label for="move-y">垂直偏移 Y（px）</label><input id="move-y" type="number" step="any" required value="0"></div></div>
+    <div class="move-nudge" role="group" aria-label="微调位置"><button type="button" data-move-key="ArrowLeft" aria-label="向左移动 1 像素" title="向左 1px，Shift 点击 10px">←</button><button type="button" data-move-key="ArrowUp" aria-label="向上移动 1 像素" title="向上 1px，Shift 点击 10px">↑</button><button type="button" data-move-key="ArrowDown" aria-label="向下移动 1 像素" title="向下 1px，Shift 点击 10px">↓</button><button type="button" data-move-key="ArrowRight" aria-label="向右移动 1 像素" title="向右 1px，Shift 点击 10px">→</button></div>
+    <div class="move-actions"><button type="button" id="move-parent">选择父元素</button><button type="button" id="move-reset">还原位置</button></div>
+    <div class="sum" style="margin-top:8px">方向键或箭头按钮微调 1px，按住 Shift 微调 10px。Shift 拖动锁定水平/垂直方向，偏移量相对原位置，完成后点击「发送」交给 Agent。</div>
+    <div class="foot"><button id="move-cancel" type="button">取消</button><button class="ok" id="move-apply" type="button">完成</button></div>
+  </form>
+</section>
+
+<!-- 注入 iframe 的样式 -->
+<style type="text/plain" id="bridge-css">
+.pb-anno-fab { display: none !important; }
+body.pbx-panning, body.pbx-panning * { cursor: grabbing !important; user-select: none !important; }
+body.pbx-pick * { cursor: crosshair !important; }
+.pbx-move-selected, .pbx-move-selected * { cursor: text !important; }
+body.pbx-move { touch-action: none; }
+body.pbx-moving, body.pbx-moving * { cursor: grabbing !important; user-select: none !important; }
+.pbx-context-selected { outline: 1px solid #27685f !important; outline-offset: 2px; }
+#pbx-move-handle { position: absolute; width: 28px; height: 28px; border: 1px solid #95603a; border-radius: 6px; background: #fff; color: #95603a; cursor: grab; pointer-events: auto; touch-action: none; }
+.pbx-move-selected { outline: 2px solid #95603a !important; outline-offset: 2px; }
+.pbx-hover { outline: 2px solid #27685f !important; outline-offset: -1px; cursor: crosshair !important; }
+.pbx-editing { outline: 2px solid #27685f !important; outline-offset: 1px; background: rgba(39,104,95,.07); }
+.pbx-edited { text-decoration: underline dotted #95603a; text-underline-offset: 3px; }
+#pbx-chip-layer { position: absolute; top: 0; left: 0; width: 100%; height: 0; z-index: 8990; pointer-events: none; }
+.pbx-marker-group { position: absolute; display: flex; gap: 4px; flex-wrap: wrap; max-width: 100%; }
+.pbx-echip, .pbx-edit-chip, .pbx-move-chip { pointer-events: auto; cursor: pointer; background: #27685f; color: #fff; font: 600 11px/1.2 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; padding: 4px 7px; border-radius: 6px; border: 1.5px solid #fff; box-shadow: 0 2px 6px rgba(32,33,31,.28); white-space: nowrap; }
+.pbx-echip:hover { background: #1f554e; }
+.pbx-edit-chip, .pbx-move-chip { background: #95603a; }
+.pbx-edit-chip:hover, .pbx-move-chip:hover { background: #77492b; }
+.pbx-echip:focus-visible, .pbx-edit-chip:focus-visible, .pbx-move-chip:focus-visible { outline: 2px solid #20211f; outline-offset: 2px; }
+</style>
+
+<!-- 注入 iframe 的桥接脚本(配置来自 window.PROTOBRIDGE_CFG) -->
+<script type="text/plain" id="bridge-src">
+(function () {
+  'use strict';
+  if (window.__PB_BRIDGE) return;
+  window.__PB_BRIDGE = true;
+
+  var CFG = window.PROTOBRIDGE_CFG || {};
+  var PC = CFG.pages || {};
+  var CONTAINER = PC.container || '.pg-sec';
+  var ACTIVE = PC.activeClass || 'act';
+  var IDATTR = PC.idAttr || 'data-page';
+  var ROOTID = PC.rootId || 'pg-{id}';
+  var SWITCH = PC.switch || 'auto';
+  var SINGLE = !!PC.single;                 /* 单文档:整页一页,无活动类约定 */
+  var PERFILE = !!PC.singlePerFile;         /* 多文件,每文件整页 */
+  var WHOLE = SINGLE || PERFILE;            /* 整页即页根(不分活动容器) */
+  var DEFAULTID = PC.defaultId || '';       /* 单文档缺 idAttr 时的稳定页 id */
+  var PAGESEL = (!WHOLE && ACTIVE) ? (CONTAINER + '.' + ACTIVE) : CONTAINER;
+  var ST = CFG.storage || {};
+  var EKEY = ST.edits || 'proto.edits';
+  var MKEY = ST.moves || EKEY + '.moves';
+  var CKEY = ST.comments || 'proto.anno.comments';
+  var NKEY = ST.ecount || 'proto.anno.ecount';
+  var WL = ((CFG.ui && CFG.ui.whitelist) || ['.pb-badge', '.pb-pop', '.pb-anno-fab']).concat(['.pbx-echip', '.pbx-edit-chip', '.pbx-move-chip', '#pbx-move-handle']);
+  var mode = 'browse';
+
+  function lsGet(k, d) { try { var v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  function textOf(el) { return (el.textContent || '').replace(/\s+/g, ' ').trim(); }
+  function post(type, data) { try { parent.postMessage(Object.assign({ type: type }, data || {}), '*'); } catch (e) {} }
+  function inUI(t) { if (!t || !t.closest) return false; for (var i = 0; i < WL.length; i++) { try { if (t.closest(WL[i])) return true; } catch (e) {} } return false; }
+  function typing(t) { return !!(t.closest && t.closest('input,textarea,select,[contenteditable="true"]')); }
+  function activeSec() { return document.querySelector(PAGESEL); }
+  function pageRoot(id) {
+    if (WHOLE) return !id || id === curPage() ? document.querySelector(CONTAINER) : null;
+    if (!id) return null;
+    var byAttr = null;
+    try { byAttr = document.querySelector('[' + IDATTR + '="' + String(id).replace(/"/g, '\\"') + '"]'); } catch (e) {}
+    return byAttr || document.getElementById(ROOTID.replace('{id}', id));
+  }
+  /* 每文件整页:用当前文件路径反查 pages.list 得到页 id */
+  function perFileId() {
+    var list = PC.list || [], path = location.pathname;
+    try { path = decodeURIComponent(location.pathname); } catch (e) {}
+    for (var i = 0; i < list.length; i++) if (list[i].file && path.indexOf(list[i].file) >= 0) return list[i].id;
+    return DEFAULTID || '';
+  }
+  function curPage() {
+    if (PERFILE) return perFileId();
+    var s = activeSec();
+    if (s) return s.getAttribute(IDATTR) || (SINGLE ? DEFAULTID : '') || '';
+    var b = document.body.getAttribute(IDATTR);
+    return (b && b !== 'allinone') ? b : (SINGLE ? DEFAULTID : '');
+  }
+  function isAuto() { return SWITCH === 'auto'; }
+
+  function setMode(m) {
+    if (editing) finishEdit(false, true, true);
+    if (moveDrag) finishMoveDrag(false);
+    if (m !== 'move') clearMoveSelection();
+    mode = m;
+    document.body.classList.toggle('pbx-anno', m === 'anno');
+    document.body.classList.toggle('pbx-move', m === 'move');
+    document.body.classList.toggle('pbx-pick', m === 'pick');
+    positionChips();
+    if (hoverEl) { hoverEl.classList.remove('pbx-hover'); hoverEl = null; }
+  }
+
+  /* ---------- 页面切换(内核默认切换器,switch=auto) ---------- */
+  function showPage(id) {
+    clearMoveSelection();
+    if (SINGLE) { var pid = id || curPage(); applyEdits(pid); positionChips(); post('pbx-page', { page: pid }); return true; }
+    var secs = document.querySelectorAll(CONTAINER);
+    var found = null;
+    Array.prototype.forEach.call(secs, function (s) {
+      var on = s.getAttribute(IDATTR) === id;
+      s.classList.toggle(ACTIVE, on);
+      if (on) found = s;
+    });
+    if (!found) return false;
+    document.body.classList.toggle('on-mob', found.classList.contains('is-mobile'));
+    window.scrollTo(0, 0);
+    applyEdits(id); positionChips();
+    post('pbx-page', { page: id });
+    return true;
+  }
+
+  /* ---------- 文字编辑 ---------- */
+  function buildPath(el) {
+    var s = el.closest(CONTAINER), parts = [];
+    while (el && el !== s) {
+      var same = Array.prototype.filter.call(el.parentNode.children, function (c) { return c.tagName === el.tagName; });
+      parts.unshift(el.tagName.toLowerCase() + (same.length > 1 ? ':nth-of-type(' + (same.indexOf(el) + 1) + ')' : ''));
+      el = el.parentElement;
+    }
+    return parts.join('>');
+  }
+  function queryPath(root, path) {
+    var parent = root, el = null;
+    (path || '').split('>').forEach(function (seg) {
+      if (!parent) return;
+      var m = seg.match(/^([\w-]+)(?::nth-of-type\((\d+)\))?$/); if (!m) { parent = null; return; }
+      var kids = Array.prototype.filter.call(parent.children, function (c) { return c.tagName.toLowerCase() === m[1]; });
+      parent = kids[(m[2] ? +m[2] : 1) - 1] || null; el = parent;
+    });
+    return el;
+  }
+  function findEl(pageId, rec, expectedText) {
+    var s = pageRoot(pageId); if (!s) return null;
+    var el = queryPath(s, rec.path);
+    if (el && (textOf(el) === rec.from || textOf(el) === rec.to)) return el;
+    var all = s.querySelectorAll('*');
+    var expected = expectedText == null ? rec.from : expectedText;
+    for (var i = 0; i < all.length; i++) if (textOf(all[i]) === expected) return all[i];
+    return el || null;
+  }
+  function setTextOnly(el, text) {
+    var done = false;
+    for (var n = el.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 3 && n.nodeValue.trim()) { if (!done) { n.nodeValue = text; done = true; } else n.nodeValue = ''; }
+    }
+    if (!done) el.insertBefore(document.createTextNode(text), el.firstChild);
+  }
+  function pageEdits(pageId) {
+    var edits = [];
+    (lsGet(EKEY, {})[pageId] || []).forEach(function (rec) {
+      var hit = edits.filter(function (r) { return r.path === rec.path; })[0];
+      if (hit) { hit.to = rec.to; hit.ts = rec.ts; } else edits.push(Object.assign({}, rec));
+    });
+    return edits;
+  }
+  function applyEdits(pageId) {
+    pageEdits(pageId).forEach(function (r) {
+      var el = findEl(pageId, r);
+      if (el) { setTextOnly(el, r.to); el.classList.add('pbx-edited'); }
+    });
+    applyMoves(pageId);
+  }
+  function saveEdit(pageId, el, from, to) {
+    var all = lsGet(EKEY, {}); var recs = all[pageId] = all[pageId] || [];
+    var path = buildPath(el), hit = null;
+    recs.some(function (r) { if (r.path === path) { hit = r; return true; } return false; });
+    if (hit) { hit.to = to; hit.ts = new Date().toISOString(); }
+    else recs.push({ path: path, from: from, to: to, ts: new Date().toISOString() });
+    all[pageId] = recs.filter(function (r) { return r.from !== r.to && (r.path !== path || r === hit || !hit); });
+    if (!all[pageId].length) delete all[pageId];
+    if (!lsSet(EKEY, all)) return false;
+    el.classList.toggle('pbx-edited', !!(all[pageId] || []).some(function (r) { return r.path === path; })); positionChips(); return true;
+  }
+  function revertRec(pageId, rec) {
+    var el = findEl(pageId, rec, rec.to); if (!el) return false;
+    if (textOf(el) === rec.to) setTextOnly(el, rec.from);
+    el.classList.remove('pbx-edited');
+    return true;
+  }
+  function resetPage() {
+    var pageId = curPage(); var all = lsGet(EKEY, {}); var recs = all[pageId] || [];
+    recs.slice().reverse().forEach(function (r) { revertRec(pageId, r); });
+    delete all[pageId]; lsSet(EKEY, all); positionChips();
+    return recs.length + resetMoves(pageId);
+  }
+  function resetAll() {
+    var all = lsGet(EKEY, {}), n = 0;
+    Object.keys(all).forEach(function (pg) { (all[pg] || []).slice().reverse().forEach(function (r) { revertRec(pg, r); n++; }); });
+    lsSet(EKEY, {}); positionChips(); return n + resetMoves();
+  }
+  function undoLast() {
+    if (moveDrag) finishMoveDrag(false);
+    var all = lsGet(EKEY, {}), best = null, bestPg = null;
+    Object.keys(all).forEach(function (pg) { (all[pg] || []).forEach(function (r) { if (!best || (r.ts || '') > (best.ts || '')) { best = r; bestPg = pg; } }); });
+    var move = false, moves = lsGet(MKEY, {});
+    Object.keys(moves).forEach(function (pg) { (moves[pg] || []).forEach(function (r) { if (!best || (r.ts || '') > (best.ts || '')) { best = r; bestPg = pg; move = true; } }); });
+    if (!best) return null;
+    if (move) { if (!resetMove(bestPg, best.path)) return null; } else resetElement(bestPg, best.path);
+    return { page: bestPg, path: best.path, from: best.from };
+  }
+  function resetElement(pageId, path) {
+    var all = lsGet(EKEY, {}); var recs = all[pageId] || [];
+    var matches = recs.filter(function (r) { return r.path === path; });
+    if (!matches.length) return false;
+    matches.slice().reverse().forEach(function (r) { revertRec(pageId, r); });
+    all[pageId] = recs.filter(function (r) { return r.path !== path; });
+    if (!all[pageId].length) delete all[pageId];
+    lsSet(EKEY, all); positionChips(); return true;
+  }
+  window.__PB = {
+    setMode: setMode, resetPage: resetPage, resetAll: resetAll, undoLast: undoLast, resetElement: resetElement, applyEdits: applyEdits,
+    selectMove: selectMove, setMove: setMove, resetMove: resetMove, applyMoves: applyMoves,
+    finishEdit: finishEdit, finishMove: finishMove, highlightTarget: highlightTarget,
+    moveParent: moveParent, getMoveSelection: getMoveSelection, clearMoveSelection: clearMoveSelection, nudgeMove: nudgeMove, escapeMove: escapeMove
+  };
+
+  /* ---------- 元素移动：保留布局结构，以原位置为偏移基准 ---------- */
+  var moveSelection = null, moveDrag = null, ignoreMoveClick = false, moveStyles = new WeakMap(), movedElements = new Map();
+  function moveElement(pageId, path) {
+    var root = pageRoot(pageId), el = root && queryPath(root, path);
+    return el && el !== root && buildPath(el) === path && !inUI(el) ? el : null;
+  }
+  function moveOffset(pageId, path) {
+    var rec = (lsGet(MKEY, {})[pageId] || []).filter(function (r) { return r.path === path; })[0];
+    return rec && rec.to && Number.isFinite(rec.to.x) && Number.isFinite(rec.to.y) ? rec.to : { x: 0, y: 0 };
+  }
+  function originalMoveStyle(el) {
+    var saved = moveStyles.get(el); if (saved) return saved;
+    var css = getComputedStyle(el), props = {};
+    ['translate', 'position', 'left', 'top', 'transition-property'].forEach(function (p) { props[p] = { value: el.style.getPropertyValue(p), priority: el.style.getPropertyPriority(p) }; });
+    // translate 不适用于普通 inline 文本；该类元素使用相对定位偏移。
+    var inline = css.display === 'inline' && !/^(IMG|INPUT|TEXTAREA|SELECT|IFRAME|VIDEO|CANVAS|SVG|OBJECT|EMBED)$/.test(el.tagName.toUpperCase());
+    var parts = [], token = '', depth = 0;
+    (css.translate === 'none' ? '' : css.translate).split('').forEach(function (ch) {
+      if (ch === '(') depth++; if (ch === ')') depth--;
+      if (/\s/.test(ch) && !depth) { if (token) parts.push(token); token = ''; } else token += ch;
+    });
+    if (token) parts.push(token);
+    saved = { props: props, inline: inline, position: css.position,
+      left: css.left === 'auto' ? (css.right === 'auto' ? '0px' : 'calc(0px - ' + css.right + ')') : css.left,
+      top: css.top === 'auto' ? (css.bottom === 'auto' ? '0px' : 'calc(0px - ' + css.bottom + ')') : css.top,
+      translate: [parts[0] || '0px', parts[1] || '0px', parts[2] || ''] };
+    moveStyles.set(el, saved); return saved;
+  }
+  function restoreMoveStyle(el) {
+    var saved = moveStyles.get(el); if (!saved) return;
+    (saved.inline ? ['position', 'left', 'top'] : ['translate']).forEach(function (p) {
+      var prop = saved.props[p];
+      if (prop.value) el.style.setProperty(p, prop.value, prop.priority); else el.style.removeProperty(p);
+    });
+    // 先以无过渡状态恢复位置，再恢复页面自己的过渡声明。
+    el.getBoundingClientRect();
+    var transition = saved.props['transition-property'];
+    if (transition.value) el.style.setProperty('transition-property', transition.value, transition.priority); else el.style.removeProperty('transition-property');
+    if (!el.style.length) el.removeAttribute('style');
+    movedElements.delete(el); moveStyles.delete(el);
+  }
+  function previewMove(el, x, y) {
+    if (!x && !y) { restoreMoveStyle(el); return; }
+    var saved = originalMoveStyle(el);
+    el.style.setProperty('transition-property', 'none', 'important');
+    if (saved.inline) {
+      if (saved.position === 'static') el.style.setProperty('position', 'relative', 'important');
+      el.style.setProperty('left', 'calc(' + (saved.position === 'static' ? '0px' : saved.left) + ' + ' + x + 'px)', 'important');
+      el.style.setProperty('top', 'calc(' + (saved.position === 'static' ? '0px' : saved.top) + ' + ' + y + 'px)', 'important');
+    } else {
+      el.style.setProperty('translate', 'calc(' + saved.translate[0] + ' + ' + x + 'px) calc(' + saved.translate[1] + ' + ' + y + 'px)' + (saved.translate[2] ? ' ' + saved.translate[2] : ''), 'important');
+    }
+  }
+  function applyMoves(pageId) {
+    var recs = lsGet(MKEY, {})[pageId] || [];
+    movedElements.forEach(function (info, el) { if (info.page === pageId && !recs.some(function (r) { return r.path === info.path; })) restoreMoveStyle(el); });
+    recs.forEach(function (r) {
+      var el = moveElement(pageId, r.path);
+      if (!el || !r.to || !Number.isFinite(r.to.x) || !Number.isFinite(r.to.y)) return;
+      previewMove(el, r.to.x, r.to.y); movedElements.set(el, { page: pageId, path: r.path });
+    });
+  }
+  function getMoveSelection() {
+    if (!moveSelection || !moveSelection.el.isConnected || moveSelection.page !== curPage()) return null;
+    var s = moveSelection, offset = moveDrag ? moveDrag.current : s.draft, rect = s.el.getBoundingClientRect();
+    return { page: s.page, path: s.path, label: elLabel(s.el), x: offset.x, y: offset.y, parent: s.el.parentElement !== pageRoot(s.page), rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height } };
+  }
+  function publishMoveSelection() { post('pbx-move-selected', { selection: getMoveSelection() }); }
+  function clearMoveSelection() {
+    if (moveDrag) finishMoveDrag(false);
+    if (moveSelection) { var old = moveOffset(moveSelection.page, moveSelection.path); previewMove(moveSelection.el, old.x, old.y); moveSelection.el.classList.remove('pbx-move-selected'); }
+    moveSelection = null; positionChips(); publishMoveSelection();
+  }
+  function escapeMove() { finishMove(false); }
+  function finishMove(save, silent) {
+    if (moveDrag) finishMoveDrag(false);
+    var s = moveSelection;
+    var textChanged = editing && textOf(editing.el) !== editing.orig, previousEdits = lsGet(EKEY, {});
+    if (save && textChanged && !saveEdit(curPage(), editing.el, editing.orig, textOf(editing.el))) { post('pbx-edit-error', {}); return false; }
+    if (save && s && !setMove(s.page, s.path, s.draft.x, s.draft.y, true)) {
+      if (textChanged) {
+        if (!lsSet(EKEY, previousEdits)) post('pbx-edit-error', {});
+        editing.el.classList.toggle('pbx-edited', (previousEdits[curPage()] || []).some(function (r) { return r.path === buildPath(editing.el); }));
+      }
+      previewMove(s.el, s.draft.x, s.draft.y); positionChips(); return false;
+    }
+    finishEdit(save, true, true, save);
+    clearMoveSelection(); setMode('browse'); if (s && !silent) post('pbx-operation-ended', { saved: save && textChanged }); return true;
+  }
+  function selectMove(pageId, path) {
+    var el = moveElement(pageId, path); if (!el || pageId !== curPage()) return false;
+    if (el.closest('svg')) { el = el.closest('svg'); path = buildPath(el); }
+    if (moveSelection && moveSelection.el === el) return true;
+    finishEdit(false, true, true); clearMoveSelection();
+    var offset = moveOffset(pageId, path);
+    moveSelection = { page: pageId, path: path, el: el, draft: { x: offset.x, y: offset.y } }; el.classList.add('pbx-move-selected');
+    positionChips(); publishMoveSelection(); return true;
+  }
+  function moveParent() {
+    if (!moveSelection) return false;
+    var parentEl = moveSelection.el.parentElement;
+    return parentEl && parentEl !== pageRoot(moveSelection.page) ? selectMove(moveSelection.page, buildPath(parentEl)) : false;
+  }
+  function setMove(pageId, path, x, y, commit) {
+    var el = moveElement(pageId, path);
+    if (!el || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    x = Math.round(x * 100) / 100; y = Math.round(y * 100) / 100;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (!commit && mode === 'move' && moveSelection && moveSelection.page === pageId && moveSelection.path === path) {
+      moveSelection.draft = { x: x, y: y }; previewMove(el, x, y); positionChips(); publishMoveSelection(); return true;
+    }
+    var previous = moveOffset(pageId, path);
+    if (commit && previous.x === x && previous.y === y) return true;
+    var all = lsGet(MKEY, {}), recs = all[pageId] || [];
+    all[pageId] = recs.filter(function (r) { return r.path !== path; });
+    if (x || y) all[pageId].push({ path: path, label: elLabel(el), from: { x: 0, y: 0 }, to: { x: x, y: y }, ts: new Date().toISOString() });
+    if (!all[pageId].length) delete all[pageId];
+    if (!lsSet(MKEY, all)) { var old = moveOffset(pageId, path); previewMove(el, old.x, old.y); post('pbx-move-error', {}); return false; }
+    previewMove(el, x, y);
+    if (x || y) movedElements.set(el, { page: pageId, path: path });
+    positionChips(); publishMoveSelection(); post('pbx-move-saved', { page: pageId }); return true;
+  }
+  function resetMove(pageId, path) {
+    if (moveDrag && moveDrag.page === pageId && moveDrag.path === path) finishMoveDrag(false);
+    var all = lsGet(MKEY, {}), recs = all[pageId] || [];
+    if (!recs.some(function (r) { return r.path === path; })) return false;
+    all[pageId] = recs.filter(function (r) { return r.path !== path; });
+    if (!all[pageId].length) delete all[pageId];
+    if (!lsSet(MKEY, all)) { post('pbx-move-error', {}); return false; }
+    var el = moveElement(pageId, path); if (el) restoreMoveStyle(el);
+    positionChips(); publishMoveSelection(); return true;
+  }
+  function resetMoves(pageId) {
+    if (moveDrag && (pageId == null || moveDrag.page === pageId)) finishMoveDrag(false);
+    var all = lsGet(MKEY, {}), records = [];
+    Object.keys(all).forEach(function (pg) {
+      if (pageId != null && pageId !== pg) return;
+      (all[pg] || []).forEach(function (r) { records.push({ page: pg, path: r.path }); }); delete all[pg];
+    });
+    if (!records.length) return 0;
+    if (!lsSet(MKEY, all)) { post('pbx-move-error', {}); return 0; }
+    records.forEach(function (r) { var el = moveElement(r.page, r.path); if (el) restoreMoveStyle(el); });
+    positionChips(); publishMoveSelection(); return records.length;
+  }
+  function nudgeMove(key, fast) {
+    var s = getMoveSelection(), step = fast ? 10 : 1;
+    if (mode !== 'move' || !s || moveDrag || !/^Arrow(Left|Right|Up|Down)$/.test(key)) return false;
+    return setMove(s.page, s.path, s.x + (key === 'ArrowRight' ? step : key === 'ArrowLeft' ? -step : 0), s.y + (key === 'ArrowDown' ? step : key === 'ArrowUp' ? -step : 0));
+  }
+  // 通过实际位移测量父级变换，拖动方向在缩放/旋转容器中仍跟随指针。
+  function dragBasis(el, offset) {
+    var origin = el.getBoundingClientRect();
+    previewMove(el, offset.x + 1, offset.y); var rx = el.getBoundingClientRect();
+    previewMove(el, offset.x, offset.y + 1); var ry = el.getBoundingClientRect();
+    previewMove(el, offset.x, offset.y);
+    var a = rx.x - origin.x, b = rx.y - origin.y, c = ry.x - origin.x, d = ry.y - origin.y, det = a * d - b * c;
+    return Math.abs(det) > 0.000001 ? { a: a, b: b, c: c, d: d, det: det } : null;
+  }
+  function finishMoveDrag(save) {
+    if (!moveDrag) return;
+    var drag = moveDrag; moveDrag = null;
+    ignoreMoveClick = true;
+    document.body.classList.remove('pbx-moving');
+    if (save && drag.moved) setMove(drag.page, drag.path, drag.current.x, drag.current.y);
+    else previewMove(drag.el, drag.offset.x, drag.offset.y);
+    try { if (drag.el.hasPointerCapture(drag.id)) drag.el.releasePointerCapture(drag.id); } catch (e) {}
+    positionChips(); publishMoveSelection();
+  }
+  function startMoveDrag(el, e) {
+    if (!selectMove(curPage(), buildPath(el))) return;
+    var offset = moveSelection.draft, basis = dragBasis(el, offset);
+    if (!basis) return;
+    moveDrag = { el: el, page: curPage(), path: buildPath(el), id: e.pointerId, x: e.clientX, y: e.clientY, offset: offset, current: offset, basis: basis, moved: false };
+    try { el.setPointerCapture(e.pointerId); } catch (x) {}
+  }
+  document.addEventListener('pointerdown', function (e) {
+    ignoreMoveClick = false;
+    if (mode !== 'move' || e.button !== 0 || !e.isPrimary || inUI(e.target)) return;
+    if (editing && editing.el.contains(e.target)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
+  document.addEventListener('pointermove', function (e) {
+    if (!moveDrag || e.pointerId !== moveDrag.id) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    var drag = moveDrag, dx = e.clientX - drag.x, dy = e.clientY - drag.y, m = drag.basis;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+    drag.moved = true; document.body.classList.add('pbx-moving');
+    if (e.shiftKey) {
+      if (!drag.axis) drag.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+      if (drag.axis === 'x') dy = 0; else dx = 0;
+    } else drag.axis = null;
+    drag.current = { x: Math.round((drag.offset.x + (m.d * dx - m.c * dy) / m.det) * 100) / 100, y: Math.round((drag.offset.y + (m.a * dy - m.b * dx) / m.det) * 100) / 100 };
+    previewMove(drag.el, drag.current.x, drag.current.y); publishMoveSelection();
+  }, true);
+  document.addEventListener('pointerup', function (e) { if (moveDrag && e.pointerId === moveDrag.id) { e.preventDefault(); e.stopImmediatePropagation(); finishMoveDrag(true); } }, true);
+  document.addEventListener('pointercancel', function (e) { if (moveDrag && e.pointerId === moveDrag.id) finishMoveDrag(false); }, true);
+  document.addEventListener('lostpointercapture', function (e) { if (moveDrag && e.pointerId === moveDrag.id) finishMoveDrag(false); }, true);
+  document.addEventListener('dragstart', function (e) { if (mode === 'move' && !inUI(e.target)) e.preventDefault(); }, true);
+  document.addEventListener('click', function (e) {
+    if (ignoreMoveClick) { ignoreMoveClick = false; e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (mode === 'move' && !inUI(e.target)) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (moveSelection && moveSelection.el.contains(e.target)) {
+        var el = editableFrom(moveSelection.el);
+        if (el && !(editing && editing.el === el)) beginEdit(el, true);
+        else if (!el) post('pbx-edit-unavailable', {});
+      } else emitSelection(e.target);
+    }
+  }, true);
+  window.addEventListener('blur', function () { finishMoveDrag(false); });
+
+  var editing = null;
+  function editableFrom(t) {
+    var s = t.closest && t.closest(PAGESEL); if (!s) return null;
+    var el = t;
+    if (el.closest('svg')) el = el.closest('svg').parentElement || el;
+    if (!el || !s.contains(el)) return null;
+    var walk = [el].concat(Array.prototype.slice.call(el.querySelectorAll('*')));
+    for (var i = 0; i < walk.length; i++) {
+      var d = walk[i];
+      for (var n = d.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && n.nodeValue.trim()) return d;
+    }
+    return null;
+  }
+  function beginEdit(el, caretEnd) {
+    if (editing) finishEdit(false);
+    var nodes = [];
+    (function remember(node) { var children = Array.prototype.slice.call(node.childNodes); nodes.push({ node: node, children: children, value: node.nodeValue }); children.forEach(remember); })(el);
+    editing = { el: el, orig: textOf(el), nodes: nodes, editable: el.getAttribute('contenteditable') };
+    el.contentEditable = 'true'; el.classList.add('pbx-editing');
+    el.focus();
+    try {
+      var sel = window.getSelection(); var rng = document.createRange();
+      if (caretEnd) { rng.selectNodeContents(el); rng.collapse(false); } else rng.selectNodeContents(el);
+      sel.removeAllRanges(); sel.addRange(rng);
+    } catch (x) {}
+    var r = el.getBoundingClientRect(); post('pbx-edit-started', { rect: { x: r.x, y: r.y, w: r.width, h: r.height } });
+    el.addEventListener('keydown', onEditKey, true);
+  }
+  function onEditKey(e) {
+    if (!editing || e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) {
+      e.preventDefault(); e.stopPropagation(); finishMove(e.key === 'Enter');
+    }
+  }
+  function finishEdit(save, silent, keepSelection, stored) {
+    if (!editing) return;
+    var current = editing, el = current.el, now = textOf(el);
+    if (save && !stored && now !== current.orig && !saveEdit(curPage(), el, current.orig, now)) { post('pbx-edit-error', {}); return; }
+    editing = null;
+    el.removeEventListener('keydown', onEditKey, true);
+    if (!save) current.nodes.forEach(function (item) {
+      if (item.node.nodeType === 1 && (item.node.childNodes.length !== item.children.length || item.children.some(function (child, i) { return item.node.childNodes[i] !== child; }))) item.node.replaceChildren.apply(item.node, item.children);
+      if (item.node.nodeType === 3) item.node.nodeValue = item.value;
+    });
+    if (current.editable == null) el.removeAttribute('contenteditable'); else el.setAttribute('contenteditable', current.editable);
+    el.classList.remove('pbx-editing');
+    if (!keepSelection) { setMode('browse'); if (!silent) post('pbx-operation-ended', { saved: save && now !== current.orig }); }
+  }
+  document.addEventListener('click', function (e) {
+    if (editing && editing.el.contains(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (mode !== 'pick' || inUI(e.target)) return;
+    e.preventDefault(); e.stopImmediatePropagation(); emitSelection(e.target);
+  }, true);
+
+  /* ---------- 任意元素标注(拾取) ---------- */
+  function elLabel(el) {
+    var graphic = el.closest('svg');
+    var kind = '页面元素';
+    if (graphic) kind = '图形';
+    else if (el.matches('td,th')) kind = '表格单元格';
+    else if (el.matches('img,picture')) kind = '图片';
+    else if (el.matches('button,[role="button"]')) kind = '按钮';
+    else if (el.matches('a')) kind = '链接';
+    else if (el.matches('input,textarea,select')) kind = '表单控件';
+    else if (el.matches('span,p,label')) kind = '文本';
+    else if (el.matches('div,section,article')) kind = '容器';
+    return kind;
+  }
+  var hoverEl = null;
+  document.addEventListener('mouseover', function (e) {
+    if (mode !== 'anno') return;
+    if (hoverEl) hoverEl.classList.remove('pbx-hover');
+    hoverEl = null;
+    var el = e.target.closest && e.target.closest(PAGESEL + ' *');
+    if (!el || inUI(e.target)) return;
+    hoverEl = el; el.classList.add('pbx-hover');
+  });
+  document.addEventListener('mouseout', function (e) {
+    if (hoverEl && (!e.relatedTarget || !hoverEl.contains(e.relatedTarget))) { hoverEl.classList.remove('pbx-hover'); hoverEl = null; }
+  });
+  document.addEventListener('click', function (e) {
+    if (mode !== 'anno' || inUI(e.target)) return;
+    var el = e.target.closest && e.target.closest(PAGESEL);
+    if (!el || e.target === el) return;
+    e.preventDefault(); e.stopPropagation();
+    var t = e.target.closest(PAGESEL + ' *') || e.target;
+    var r = t.getBoundingClientRect();
+    post('pbx-pick', { page: curPage(), path: buildPath(t), label: elLabel(t), text: textOf(t).slice(0, 60),
+      rect: { x: r.x, y: r.y, w: r.width, h: r.height }, cx: e.clientX, cy: e.clientY });
+  }, true);
+
+  /* ---------- 原位置的意见 / 改动徽章 ---------- */
+  var chipLayer = null;
+  function positionChips() {
+    if (chipLayer) { chipLayer.remove(); chipLayer = null; }
+    var s = activeSec(); if (!s) return;
+    var pageId = curPage(), comments = lsGet(CKEY, {}), edits = pageEdits(pageId), moves = lsGet(MKEY, {})[pageId] || [];
+    var items = Object.keys(comments).filter(function (id) { return comments[id].page === pageId; });
+    if (!items.length && !edits.length && !moves.length && !moveSelection) return;
+    chipLayer = document.createElement('div'); chipLayer.id = 'pbx-chip-layer';
+    document.body.appendChild(chipLayer);
+    var groups = [];
+    function addMarker(el, chip) {
+      if (!el || !el.getClientRects().length) return;
+      var group = groups.filter(function (g) { return g.el === el; })[0];
+      if (!group) {
+        var node = document.createElement('div'); node.className = 'pbx-marker-group';
+        chipLayer.appendChild(node); group = { el: el, node: node }; groups.push(group);
+      }
+      group.node.appendChild(chip);
+    }
+    items.forEach(function (id) {
+      var rec = comments[id];
+      var el = rec.path ? queryPath(s, rec.path) : null;
+      if (!rec.path) {
+        var regions = s.querySelectorAll('[data-anno]');
+        for (var j = 0; j < regions.length; j++) if (regions[j].getAttribute('data-anno') === id) { el = regions[j]; break; }
+        if (mode === 'anno' && document.documentElement.classList.contains('pb-anno-on')) return;
+      }
+      if (!el && rec.origText) {
+        var cand = s.querySelectorAll('*');
+        for (var i = 0; i < cand.length; i++) if (textOf(cand[i]).slice(0, 20) === rec.origText.slice(0, 20)) { el = cand[i]; break; }
+      }
+      if (!el) return;
+      var chip = document.createElement('button'); chip.type = 'button';
+      chip.className = 'pbx-echip'; chip.textContent = '意见 ' + id.split('-').slice(1).join('-');
+      chip.dataset.commentId = id;
+      chip.title = (rec.region || id) + '\n' + (rec.comment || '');
+      chip.setAttribute('aria-label', '查看意见 ' + id + '：' + (rec.comment || ''));
+      chip.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      chip.addEventListener('click', function (e) {
+        e.stopPropagation();
+        finishEdit(false);
+        var r2 = el.getBoundingClientRect();
+        post('pbx-pick-edit', { id: id, page: rec.page, path: rec.path, label: rec.region, text: rec.origText,
+          rect: { x: r2.x, y: r2.y, w: r2.width, h: r2.height } });
+      });
+      addMarker(el, chip);
+    });
+    edits.forEach(function (rec) {
+      var el = queryPath(s, rec.path); if (!el) return;
+      var chip = document.createElement('button'); chip.type = 'button';
+      chip.className = 'pbx-edit-chip'; chip.textContent = '改动';
+      chip.dataset.page = pageId; chip.dataset.path = rec.path;
+      chip.title = '原文：' + rec.from + '\n改后：' + rec.to;
+      chip.setAttribute('aria-label', '查看文字改动：' + rec.from + ' → ' + rec.to);
+      chip.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      chip.addEventListener('click', function (e) {
+        e.stopPropagation();
+        finishEdit(false);
+        var r = el.getBoundingClientRect();
+        post('pbx-edit-review', { page: pageId, path: rec.path, rect: { x: r.x, y: r.y, w: r.width, h: r.height } });
+      });
+      addMarker(el, chip);
+    });
+    moves.forEach(function (rec) {
+      var el = moveElement(pageId, rec.path); if (!el) return;
+      var chip = document.createElement('button'); chip.type = 'button'; chip.className = 'pbx-move-chip'; chip.textContent = '移动';
+      chip.dataset.page = pageId; chip.dataset.path = rec.path;
+      chip.title = '偏移 X: ' + rec.to.x + 'px / Y: ' + rec.to.y + 'px'; chip.setAttribute('aria-label', '查看元素移动：' + chip.title);
+      chip.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      chip.addEventListener('click', function (e) { e.stopPropagation(); post('pbx-move-review', { page: pageId, path: rec.path }); });
+      addMarker(el, chip);
+    });
+    if (moveSelection) {
+      var grip = document.createElement('button'); grip.id = 'pbx-move-handle'; grip.type = 'button';
+      grip.setAttribute('aria-label', '拖动所选元素'); grip.title = '拖动移动，方向键微调';
+      grip.addEventListener('keydown', function (e) { if (!e.ctrlKey && !e.metaKey && !e.altKey && nudgeMove(e.key, e.shiftKey)) { e.preventDefault(); e.stopImmediatePropagation(); } });
+      grip.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="4" r="1.2"/><circle cx="11" cy="4" r="1.2"/><circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/><circle cx="5" cy="12" r="1.2"/><circle cx="11" cy="12" r="1.2"/></svg>';
+      grip.addEventListener('pointerdown', function (e) { if (e.button !== 0 || !e.isPrimary) return; e.preventDefault(); e.stopPropagation(); startMoveDrag(moveSelection.el, e); });
+      chipLayer.appendChild(grip); var bounds = moveSelection.el.getBoundingClientRect();
+      grip.style.left = Math.max(2, Math.min(bounds.right - 28, document.documentElement.clientWidth - 30)) + window.scrollX + 'px'; grip.style.top = Math.max(2, bounds.top - 30) + window.scrollY + 'px';
+    }
+    groups.forEach(function (g) {
+      var r = g.el.getBoundingClientRect();
+      var range = document.createRange(); range.selectNodeContents(g.el);
+      var textRect = range.getBoundingClientRect(); if (!g.node.querySelector('.pbx-move-chip') && textRect.width && textRect.height) r = textRect;
+      var width = g.node.offsetWidth, height = g.node.offsetHeight, viewW = document.documentElement.clientWidth;
+      var x, y = r.top + Math.max(0, (Math.min(r.height, height * 2) - height) / 2);
+      if (r.right + width + 8 <= viewW) x = r.right + 6;
+      else if (r.left >= width + 8) x = r.left - width - 6;
+      else { x = Math.max(2, Math.min(r.left, viewW - width - 2)); y = Math.max(2, r.top - height - 3); }
+      g.node.style.left = x + window.scrollX + 'px';
+      g.node.style.top = y + window.scrollY + 'px';
+    });
+  }
+  window.addEventListener('resize', positionChips, { passive: true });
+  window.addEventListener('scroll', positionChips, { passive: true, capture: true });
+
+  /* ---------- 右键菜单；中键平移 ---------- */
+  function isTextInput(t) { return !!(t.closest && t.closest('input,textarea,[contenteditable="true"]')); }
+  var panStart = null;
+  document.addEventListener('contextmenu', function (e) {
+    if (isTextInput(e.target) || inUI(e.target)) return;
+    e.preventDefault(); emitContext(e.target, e);
+  });
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 1 || isTextInput(e.target) || inUI(e.target)) return;
+    e.preventDefault(); panStart = { x: e.screenX, y: e.screenY }; post('pbx-pan-start', {});
+    document.body.classList.add('pbx-panning');
+  }, true);
+  document.addEventListener('mousemove', function (e) {
+    if (!panStart) return;
+    if (!(e.buttons & 4)) { panStart = null; document.body.classList.remove('pbx-panning'); post('pbx-pan-end', {}); return; }
+    post('pbx-pan', { dx: e.screenX - panStart.x, dy: e.screenY - panStart.y }); e.preventDefault();
+  }, true);
+  document.addEventListener('mouseup', function (e) { if (e.button === 1) { panStart = null; document.body.classList.remove('pbx-panning'); post('pbx-pan-end', {}); } }, true);
+  var contextTarget = null;
+  function highlightTarget(pageId, path) {
+    if (contextTarget) contextTarget.classList.remove('pbx-context-selected');
+    contextTarget = path ? queryPath(pageRoot(pageId), path) : null;
+    if (contextTarget) contextTarget.classList.add('pbx-context-selected');
+  }
+  function emitSelection(t) {
+    if (inUI(t)) return;
+    var el = t.closest && t.closest(PAGESEL + ' *'); if (!el) return;
+    post('pbx-select', { page: curPage(), path: buildPath(el) });
+  }
+  function emitContext(t, e) {
+    if (inUI(t)) return;
+    var el = t.closest && t.closest(PAGESEL + ' *'); if (!el) return;
+    var r = el.getBoundingClientRect();
+    post('pbx-context', { page: curPage(), path: buildPath(el), regionId: el.getAttribute('data-anno') || '', label: elLabel(el), text: textOf(el).slice(0, 60),
+      rect: { x: r.x, y: r.y, w: r.width, h: r.height }, cx: e.clientX, cy: e.clientY });
+  }
+  function inScrollable(t, dx, dy) {
+    var horizontal = Math.abs(dx) > Math.abs(dy), delta = horizontal ? dx : dy;
+    for (var n = t; n; n = n.parentElement) {
+      var s = getComputedStyle(n);
+      if (!/^(auto|scroll|overlay)$/.test(horizontal ? s.overflowX : s.overflowY)) continue;
+      var max = horizontal ? n.scrollWidth - n.clientWidth : n.scrollHeight - n.clientHeight;
+      if (max <= 0) continue;
+      var pos = horizontal ? n.scrollLeft : n.scrollTop;
+      if (horizontal && s.direction === 'rtl') pos += max;
+      if (delta < 0 ? pos > 0 : pos < max - 0.5) return true;
+      if (/contain|none/.test(horizontal ? s.overscrollBehaviorX : s.overscrollBehaviorY)) return true;
+    }
+    return false;
+  }
+  document.addEventListener('wheel', function (e) {
+    if (e.ctrlKey) { e.preventDefault(); post('pbx-zoom', { dy: e.deltaY, cx: e.clientX, cy: e.clientY }); return; }
+    if (e.defaultPrevented || inScrollable(e.target, e.shiftKey ? e.deltaY || e.deltaX : e.deltaX, e.shiftKey ? 0 : e.deltaY)) return;
+    e.preventDefault();
+    var mul = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? window.innerHeight : 1;
+    post('pbx-scroll', { dx: e.deltaX * mul, dy: e.deltaY * mul, shift: e.shiftKey });
+  }, { passive: false });
+  document.addEventListener('keydown', function (e) {
+    if (mode === 'move' && !typing(e.target)) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); escapeMove(); return; }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && nudgeMove(e.key, e.shiftKey)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !typing(e.target)) { e.preventDefault(); post('pbx-undo', {}); }
+    if (!typing(e.target) && ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu')) { e.preventDefault(); var r = e.target.getBoundingClientRect(); emitContext(e.target, { clientX: r.left, clientY: r.bottom }); }
+    if (e.key === 'Escape') post('pbx-dismiss', {});
+  });
+  document.addEventListener('mousedown', function () { post('pbx-dismiss', {}); }, true);
+
+  /* ---------- 与工具层通信 ---------- */
+  window.addEventListener('message', function (e) {
+    var d = e.data || {};
+    if (d.type === 'pbx-mode') setMode(d.mode);
+    if (d.type === 'pbx-anno-updated') positionChips();
+    if (d.type === 'pbx-go-page' && isAuto()) showPage(d.page);
+    if (d.type === 'pbx-page-shown') applyEdits(d.page);
+
+  });
+  window.addEventListener('storage', function (e) {
+    if (e.key === MKEY || e.key === null) { if (moveDrag) finishMoveDrag(false); applyMoves(curPage()); publishMoveSelection(); }
+    if (e.key === CKEY || e.key === EKEY || e.key === MKEY || e.key === null) positionChips();
+  });
+  window.addEventListener('message', function (e) {
+    var d = e.data || {};
+    if (d.type === 'pbx-page') { applyEdits(d.page); positionChips(); post('pbx-page-sync', { page: d.page }); }
+  });
+  setMode('browse');
+  (function () { if (!activeSec()) { var first = document.querySelector(CONTAINER); if (first) first.classList.add(ACTIVE); } })();
+  applyEdits(curPage());
+  positionChips();
+  post('pbx-ready', { page: curPage() });
+})();
+</script>
+
+<script src="/tool-res/host-transport.js"></script>
+<script type="module" src="/tool-res/studio.js"></script>
+</body>
+</html>

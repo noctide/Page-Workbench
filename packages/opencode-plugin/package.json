@@ -1,0 +1,28 @@
+{
+  "name": "agent-html-collab-opencode-plugin",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Page Workbench 页面归属 Host 适配包（需客户端接入）",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "session-host.mjs",
+    "runtime",
+    "README.md",
+    "host-bridge"
+  ],
+  "keywords": [
+    "opencode",
+    "plugin",
+    "agent-html-collab",
+    "prototype",
+    "feedback"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

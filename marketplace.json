@@ -1,0 +1,16 @@
+{
+  "name": "agent-html-collab",
+  "plugins": [
+    {
+      "name": "agent-html-collab",
+      "source": ".",
+      "version": "1.0.0",
+      "description": "HTML 原型编辑与反馈：将反馈发送到页面所属对话",
+      "displayName": "Page Workbench",
+      "displayName_i18n": {
+        "zh-CN": "Page Workbench"
+      },
+      "category": "developer-tools"
+    }
+  ]
+}
